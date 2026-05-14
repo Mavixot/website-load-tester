@@ -6,11 +6,10 @@ import ssl
 import time
 import statistics
 import argparse
-from collections import Counter, defaultdict
+from collections import Counter
 import random
 import socket
 import json
-import sys
 from datetime import datetime
 
 class AdvancedLoadTester:
@@ -34,6 +33,7 @@ class AdvancedLoadTester:
                     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
                     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
                     'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+                    'Mozilla/5.0 (iPhone; CPU iPhone OS 14_0 like Mac OS X) AppleWebKit/605.1.15'
                 ]
                 
                 headers['User-Agent'] = random.choice(user_agents)
@@ -44,6 +44,10 @@ class AdvancedLoadTester:
                         status = response.status
                 elif method.upper() == 'POST':
                     async with session.post(url, headers=headers, data=data, ssl=False) as response:
+                        await response.read()
+                        status = response.status
+                elif method.upper() == 'HEAD':
+                    async with session.head(url, headers=headers, ssl=False) as response:
                         await response.read()
                         status = response.status
                 else:
@@ -71,7 +75,6 @@ class AdvancedLoadTester:
         
         headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-            'Origin': origin or 'https://scope.project-flight.com',
             'Cache-Control': 'no-cache',
             'Pragma': 'no-cache',
             'Connection': 'Upgrade',
@@ -79,6 +82,9 @@ class AdvancedLoadTester:
             'Sec-WebSocket-Version': '13',
             'Sec-WebSocket-Key': base64.b64encode(os.urandom(16)).decode('utf-8'),
         }
+
+        if origin:
+            headers['Origin'] = origin
         
         ssl_context = ssl.create_default_context()
         ssl_context.check_hostname = False
@@ -117,11 +123,11 @@ class AdvancedLoadTester:
                         await ws.close()
                         self.status_counter["WS_CLOSED"] += 1
                         
-            except aiohttp.ClientConnectorError as e:
+            except aiohttp.ClientConnectorError:
                 self.error_counter["WS_CONNECTOR_ERROR"] += 1
             except aiohttp.ClientResponseError as e:
                 if e.status == 403:
-                    self.error_counter["WS_FORBIDDEN_Cloudflare"] += 1
+                    self.error_counter["WS_FORBIDDEN"] += 1
                 else:
                     self.error_counter[f"WS_HTTP_{e.status}"] += 1
             except aiohttp.WSServerHandshakeError:
@@ -130,11 +136,11 @@ class AdvancedLoadTester:
                 self.error_counter["WS_TIMEOUT"] += 1
             except Exception as e:
                 self.error_counter[f"WS_{type(e).__name__}"] += 1
-
+                
             await asyncio.sleep(0.1)
     
     async def tcp_worker(self, target_host, target_port, duration, packet_size):
-        """TCP worker"""
+        """TCP worker for raw TCP connections"""
         end_time = time.time() + duration
         
         while time.time() < end_time and self.running:
@@ -157,7 +163,7 @@ class AdvancedLoadTester:
             await asyncio.sleep(0)
     
     async def udp_worker(self, target_host, target_port, duration, packet_size):
-        """UDP worker"""
+        """UDP worker for raw UDP packet flooding"""
         end_time = time.time() + duration
         
         while time.time() < end_time and self.running:
@@ -177,6 +183,7 @@ class AdvancedLoadTester:
             await asyncio.sleep(0)
     
     def percentile(self, data, p):
+        """Calculate percentile of a list"""
         if not data:
             return 0
         data_sorted = sorted(data)
@@ -185,6 +192,7 @@ class AdvancedLoadTester:
         return data_sorted[index]
     
     def print_summary(self, total_time):
+        """Print detailed test results"""
         total_requests = sum(self.status_counter.values())
         
         if not self.results and not self.status_counter:
@@ -239,8 +247,8 @@ class AdvancedLoadTester:
         async with aiohttp.ClientSession(connector=connector) as session:
             tasks = []
             
-            for i in range(args.concurrency):
-                if args.protocol == 'http' or args.protocol == 'https':
+            for _ in range(args.concurrency):
+                if args.protocol in ['http', 'https']:
                     task = self.http_worker(
                         session=session,
                         url=args.url,
@@ -286,35 +294,66 @@ class AdvancedLoadTester:
                 self.print_summary(ended - self.start_time)
 
 def main():
-    parser = argparse.ArgumentParser(description="Advanced Load Testing Tool")
-    
-    parser.add_argument("--url", required=True, help="Target URL")
-    parser.add_argument("--concurrency", type=int, default=50, help="Number of concurrent connections")
-    parser.add_argument("--duration", type=int, default=30, help="Test duration in seconds")
-    parser.add_argument("--protocol", choices=['http', 'https', 'tcp', 'udp', 'ws'], default='http', help="Protocol")
-    parser.add_argument("--method", choices=['GET', 'POST'], default='GET', help="HTTP method")
-    parser.add_argument("--data", help="POST data")
-    parser.add_argument("--packet_size", type=int, default=1024, help="Packet size for TCP/UDP")
-    parser.add_argument("--origin", help="Origin header for WebSocket")
+    parser = argparse.ArgumentParser(
+        description="Advanced Load Testing Tool - HTTP/HTTPS/WebSocket/TCP/UDP Stress Testing",
+        epilog="Example: python load_tester.py --url https://example.com --concurrency 100 --duration 60"
+    )
+
+    parser.add_argument("--url", required=True, help="Target URL (e.g., https://example.com or wss://example.com/ws)")
+    parser.add_argument("--concurrency", type=int, default=50, help="Number of concurrent connections (default: 50)")
+    parser.add_argument("--duration", type=int, default=30, help="Test duration in seconds (default: 30)")
+    parser.add_argument("--protocol", choices=['http', 'https', 'tcp', 'udp', 'ws'], default='http', help="Protocol to use (default: http)")
+
+    parser.add_argument("--method", choices=['GET', 'POST', 'HEAD'], default='GET', help="HTTP method (default: GET)")
+    parser.add_argument("--data", help="POST data for HTTP requests")
+    parser.add_argument("--packet_size", type=int, default=1024, help="Packet size in bytes for TCP/UDP (default: 1024)")
+    parser.add_argument("--origin", help="Origin header for WebSocket connections")
+    parser.add_argument("--output", help="Save results to JSON file")
     
     args = parser.parse_args()
     
     print("="*60)
-    print(" EXTREME LOAD TESTING TOOL ")
+    print(" ADVANCED LOAD TESTING TOOL ")
     print("="*60)
     print(f"\n[+] Target: {args.url}")
     print(f"[+] Protocol: {args.protocol.upper()}")
     print(f"[+] Concurrency: {args.concurrency}")
     print(f"[+] Duration: {args.duration} seconds")
-    print("\n[!] WARNING: This is an EXTREME stress test!")
-    print("[!] Press Ctrl+C to stop\n")
+    print("\n[!] WARNING: Use this tool responsibly and only on systems")
+    print("    you own or have explicit permission to test!")
+    print("\n[!] Press Ctrl+C to stop the test\n")
     
     tester = AdvancedLoadTester()
     
     try:
         asyncio.run(tester.run_test(args))
+
+        if args.output and (tester.results or tester.status_counter):
+            report = {
+                'timestamp': datetime.now().isoformat(),
+                'target': args.url,
+                'protocol': args.protocol,
+                'concurrency': args.concurrency,
+                'duration': args.duration,
+                'total_connections': sum(tester.status_counter.values()),
+                'status_codes': dict(tester.status_counter),
+                'errors': dict(tester.error_counter),
+                'latency_stats': {
+                    'avg': statistics.mean(tester.results) if tester.results else 0,
+                    'median': statistics.median(tester.results) if tester.results else 0,
+                    'p95': tester.percentile(tester.results, 95),
+                    'p99': tester.percentile(tester.results, 99),
+                } if tester.results else {}
+            }
+            
+            with open(args.output, 'w') as f:
+                json.dump(report, f, indent=2)
+            print(f"\n[+] Report saved to {args.output}")
+            
     except KeyboardInterrupt:
-        pass
+        print("\n\n[!] Test cancelled by user")
+    except Exception as e:
+        print(f"\n[!] Error: {e}")
 
 if __name__ == "__main__":
     main()
