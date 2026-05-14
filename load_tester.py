@@ -98,11 +98,9 @@ class AdvancedLoadTester:
                         compress=15
                     ) as ws:
                         self.status_counter["WS_CONNECTED"] += 1
-                        
-                        # Send initial ping
+
                         await ws.send_str('ping')
-                        
-                        # Receive messages for a few seconds
+
                         receive_end = time.time() + 3
                         while time.time() < receive_end and self.running:
                             try:
@@ -132,8 +130,7 @@ class AdvancedLoadTester:
                 self.error_counter["WS_TIMEOUT"] += 1
             except Exception as e:
                 self.error_counter[f"WS_{type(e).__name__}"] += 1
-                
-            # Reduced delay for more aggressive testing
+
             await asyncio.sleep(0.1)
     
     async def tcp_worker(self, target_host, target_port, duration, packet_size):
